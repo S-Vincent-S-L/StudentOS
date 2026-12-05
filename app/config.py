@@ -2,8 +2,15 @@ import os
 from urllib.parse import urlsplit
 from cryptography.fernet import Fernet
 
+def app_origin():
+    configured=os.getenv("APP_ORIGIN")
+    if not configured:
+        host=os.getenv("VERCEL_PROJECT_PRODUCTION_URL")
+        configured=f"https://{host}" if host else "http://127.0.0.1:8000"
+    return configured.rstrip("/")
+
 def validate():
-    origin=urlsplit(os.getenv("APP_ORIGIN","http://127.0.0.1:8000"))
+    origin=urlsplit(app_origin())
     if not origin.hostname or origin.path not in ("","/") or origin.username or origin.query or origin.fragment:
         raise RuntimeError("APP_ORIGIN must be a single origin.")
     if origin.scheme!="https" and (origin.scheme!="http" or origin.hostname not in ("localhost","127.0.0.1")):

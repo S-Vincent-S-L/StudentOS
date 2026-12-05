@@ -11,10 +11,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
+from .config import app_origin as origin
 from .db import ROOT, audit, connection, digest, now, uid
 
 router = APIRouter(prefix="/api/auth")
-origin = lambda: os.getenv("APP_ORIGIN", "http://127.0.0.1:8000").rstrip("/")
 
 class Input(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
