@@ -1,0 +1,7 @@
+ALTER TABLE tasks ADD COLUMN repeat_of TEXT REFERENCES tasks(id) ON DELETE SET NULL;
+CREATE UNIQUE INDEX task_repeat_once ON tasks(repeat_of);
+ALTER TABLE publications ADD COLUMN course TEXT NOT NULL DEFAULT '';
+ALTER TABLE memberships ADD COLUMN course TEXT NOT NULL DEFAULT '';
+ALTER TABLE invitations ADD COLUMN course TEXT NOT NULL DEFAULT '';
+CREATE TABLE campus_links(id TEXT PRIMARY KEY, institution TEXT NOT NULL REFERENCES institutions(id), title TEXT NOT NULL,url TEXT NOT NULL,category TEXT NOT NULL);
+CREATE TABLE avatars(owner TEXT PRIMARY KEY REFERENCES users(id),content BLOB NOT NULL);

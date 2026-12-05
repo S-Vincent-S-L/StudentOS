@@ -1,0 +1,31 @@
+name: Verify StudentOS
+on: [push, pull_request]
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: studentos_test
+          POSTGRES_PASSWORD: disposable-ci-password
+          POSTGRES_DB: studentos_test
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: pip install -r requirements-test.txt
+      - run: python -m unittest discover -v
+      - run: python -m unittest discover -v
+        env:
+          TEST_POSTGRES_URL: postgresql://studentos_test:disposable-ci-password@localhost:5432/studentos_test
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m tests.browser
+      - run: python scripts/check.py
+      - run: docker build -t studentos:ci .

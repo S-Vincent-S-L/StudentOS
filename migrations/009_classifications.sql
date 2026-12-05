@@ -1,0 +1,1 @@
+CREATE TABLE classifications(message TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, primary_category TEXT NOT NULL, subcategory TEXT NOT NULL, priority TEXT NOT NULL, urgency TEXT NOT NULL, deadline TEXT NOT NULL, evidence TEXT NOT NULL, action_required INTEGER NOT NULL, confidence TEXT NOT NULL, corrected INTEGER NOT NULL DEFAULT 0);

@@ -1,0 +1,33 @@
+# Development status
+
+This source release is suitable for local evaluation. Institutional release is gated on the staging checks below. The frontend has no seeded user records. Source inspection, local API execution, adapter contract tests, browser tests and production verification are different evidence levels.
+
+| Requirement | Delivered | Evidence and open work |
+|---|---|---|
+| Identity and data boundaries | Registration, email verification, login/logout, reset, expiring server-side sessions, profile editing and image, one-time institution invitations, four server-enforced roles | Local API and live HTTP tests passed, including two-account and cross-institution checks, reset revocation, invitation binding and invalid origin rejection. Real SMTP and managed identity federation are outstanding. |
+| Workspace and quick access | Role-sensitive actions, shared navigation, search scoped on the server, appearance preferences, personal and campus links, real counts | API search visibility, persistence and campus isolation tested. Browser workflow included. Desktop/tablet/mobile rendering remains unverified. |
+| Tasks and calendar | CRUD, completion, reopening, subtasks, due dates, priorities, list/board/calendar, recurrence and reminders, day/week/month/agenda, source references and iCalendar export | API tests cover task updates, owned sources, event time validation, export, recurring completion idempotency and duplicate campus-event imports. Additional DST/browser interaction tests are needed. |
+| Campus publishing | Department, role and course audiences, draft/submitted/published states, representative submission, admin review, saved/read state, pinned and expiring posts, event discovery, HTTPS registration links and closing dates | Tests cover publishing restrictions, scoped visibility, review, duplicate imports, cross-campus search and PDF access. Registration is completed on the external organizer's site. |
+| Inbox and classification | Manual/WhatsApp capture, editable labels, read/star/pin/save/archive, search/filter/sort, preserved source content, links and explicit task creation. Rules and classification records preserve explicit ISO deadline evidence. | Ownership and date parsing tested. Vague dates like “Friday” remain for human entry. No AI task is created without confirmation. |
+| Provider integration | Google and Microsoft delegated authorization, PKCE, session-bound state, encrypted refresh credentials, paginated Gmail history and Outlook delta import, restricted Teams channel adapter, backoff, page-level checkpoints and disconnect | Adapter tests use controlled provider responses, including replayed imports and cross-session state denial. No real provider account was authorized here. Mail records are an imported personal archive. Remote deletions, flag changes and full MIME attachment synchronization are outside the present importer. |
+| Automation, notifications and AI | Background worker, in-app reminders, quiet hours, due/overdue, campus and important-message notices, retryable optional email delivery. Optional user-approved OpenAI classification with evidence checks, token usage and a daily limit | Reminder deduplication, local delivered mail and invalid AI output fallback tested. SMTP, actual AI output and all notification types across time zones still require end-to-end validation. |
+| Analytics and privacy | Database-backed counts, breakdowns by category, source and task status, private data export, password-confirmed account deletion and connection removal | Tests cover export, deletion, attachment ownership, profile images and private task aggregation. Export covers structured records. PDF binaries can be downloaded separately. |
+| Release engineering | Nine transactional migrations, OpenAPI contract, container and Compose files, CI including PostgreSQL and browser stages, setup/backup/rollback instructions | Local API checks, syntax validation, HTTP startup, SQLite backup and recovery passed. Production image, PostgreSQL migration/locking behavior, deployment and live restoration have not been verified here. |
+
+## Checks run on this release
+
+- Python unittest suite with isolated SQLite databases and synthetic test identities. Sixteen test cases cover the workflows listed above. Provider response fixtures are confined to tests.
+- Live HTTP test starts Uvicorn on a free loopback port, serves all frontend assets, registers and verifies an account, signs in, creates a task and verifies the task in a restored backup.
+- Python parsing, native JavaScript syntax checking, OpenAPI generation and ZIP integrity checking.
+- Chromium automation was attempted. The executor has a launcher without its Chromium binary and the separate browser cannot reach the local server. The browser suite is included for execution on a Mac or CI. UI controls and layouts have not passed a browser acceptance run here.
+- No Docker engine, PostgreSQL server or approved external test accounts were available. CI configuration is provided. Its result is outstanding.
+
+## Known limitations and follow-up
+
+- Each account currently belongs to one institution, with one department and one course assignment. Multi-course enrolment, department administration as separate entities and multi-institution switching require schema and administration changes.
+- Hosted OIDC/Supabase authentication, Google/Microsoft calendar synchronization, historical productivity trends, per-course analytics and a full institution analytics console are pending. Local identity does support verified email and session invalidation.
+- Inbox and calendar views load their stored pages into browser memory. Large-mailbox rendering, load tests and index tuning are release gates. The Teams connector handles top-level posts in one approved channel. Thread replies and multiple channel selection are pending.
+- UTC instants are canonical. Form inputs use the device time zone and displayed times use the profile time zone. Recurring iCalendar export uses UTC rules. DST-sensitive recurring series need institution-specific acceptance tests.
+- Publication attachments support private PDF downloads up to 5 MiB each and five per publication. Content-type checks and download disposition are implemented. Malware scanning, larger object storage and an attachment retention policy are production follow-ups.
+- AI is opt-in per message. No estimated monetary cost is shown. The provider's own spending controls should be configured. The deterministic path works with AI disabled.
+- Dashboard cards summarize private activity. Institution-level backup, provider revocation, staged deployment, notification delivery under failure and independent security review remain release gates.
