@@ -162,6 +162,14 @@ def store(table,body,user,record=None):
 def items(kind:Kind,q:str=Query("",max_length=200),offset:int=Query(0,ge=0),limit:int=Query(100,ge=1,le=250),user=Depends(principal)):
     order={"links":"pinned DESC,position,title","messages":"pinned DESC,created DESC","calendar":"starts","tasks":"due='',due,created DESC"}[kind]
     with connection() as db:
+        if kind=="messages":
+            rows=db.execute(f"""SELECT m.*,coalesce(c.action_required,0) AS action_required,
+                coalesce(c.deadline,'') AS suggested_deadline,coalesce(c.evidence,'') AS deadline_evidence,
+                coalesce(c.subcategory,m.category) AS suggested_category
+                FROM messages m LEFT JOIN classifications c ON c.message=m.id
+                WHERE m.owner=? AND instr(lower(title),lower(?))>0 ORDER BY {order},m.id LIMIT ? OFFSET ?""",
+                (user["id"],q,limit,offset))
+            return [dict(i) for i in rows]
         return [dict(i) for i in db.execute(f"SELECT * FROM {kind} WHERE owner=? AND instr(lower(title),lower(?))>0 ORDER BY {order},id LIMIT ? OFFSET ?",(user["id"],q,limit,offset))]
 
 @router.post("/tasks",status_code=201)
@@ -215,15 +223,20 @@ def suggest(text):
         if re.search(pattern,text,re.I):
             category=name
             break
-    match=re.search(r"(?:due|deadline)(?:\s+(?:is|on|by))*\s*[:\-]?\s*(\d{4}-\d{2}-\d{2})\b",text,re.I)
+    month=r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?"
+    date_token=r"(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}(?:st|nd|rd|th)?\s+"+month+r"\s+\d{4}|"+month+r"\s+\d{1,2}(?:st|nd|rd|th)?[,]?\s+\d{4})"
+    deadline_phrase=r"(?:due(?:\s+date)?|deadline|no\s+later\s+than|(?:submit|submission|register|reply|complete|respond|send)\b[^.\n]{0,35}?\bby)"
+    match=re.search(r"\b"+deadline_phrase+r"\b[^.\n]{0,50}?"+date_token,text,re.I)
     day=""
     if match:
         try:
-            day=datetime.strptime(match[1],"%Y-%m-%d").date().isoformat()
-        except ValueError:
+            from dateutil.parser import parse
+            day=parse(match[1],dayfirst=True,fuzzy=False).date().isoformat()
+        except (ValueError,OverflowError):
             pass
     urgent=bool(re.search(r"urgent|mandatory|final notice",text,re.I))
-    return {"primary_category":"Academic" if category in ("Assignments","Examinations") else category,"priority":"high" if urgent or day else "normal","urgency":"explicit" if urgent else "unspecified","confidence":"rule match" if category!="Personal" else "uncertain","category":category,"date_suggestion":day,"basis":match[0] if day else "", "action_required":bool(re.search(r"submit|register|complete|reply",text,re.I))}
+    action=bool(day or re.search(r"submit|register|complete|finish|reply|respond|confirm|upload|fill\s+(?:in|out)|pay|attend|prepare|book|schedule|send|bring",text,re.I))
+    return {"primary_category":"Academic" if category in ("Assignments","Examinations") else category,"priority":"high" if urgent or day else "normal","urgency":"explicit" if urgent else "unspecified","confidence":"rule match" if category!="Personal" else "uncertain","category":category,"date_suggestion":day,"basis":match[0] if day else "", "action_required":action}
 
 def classify(db,record,text):
     info=suggest(text)

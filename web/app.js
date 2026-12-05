@@ -4,6 +4,7 @@ let user,page,main,revision=0,authMode='Sign in',filters={},view='List',calendar
 let found={},searchTicket=0,searchTimer;
 const kinds={Inbox:'messages',Tasks:'tasks',Calendar:'calendar','Quick links':'links'};
 const date=(v)=>v?new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short',timeZone:user.timezone}).format(new Date(v)):'';
+const dayDate=(v)=>v?new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeZone:user.timezone}).format(new Date(v+'T12:00:00Z')):'';
 const currentDay=(v)=>new Intl.DateTimeFormat('sv-SE',{timeZone:user.timezone}).format(new Date(v));
 const fields={
  tasks:[['title','Task title','text!'],['notes','Notes','area'],['category','Category'],['priority','Priority','select',['normal','high','low']],['status','Status','select',['todo','in progress','completed','cancelled']],['due','Due','datetime-local'],['reminder','Remind me','datetime-local'],['recurrence','Recurrence','select',['none','daily','weekly','monthly']]],
@@ -20,8 +21,8 @@ function auth(){
   const token=location.hash.match(/^#(verify|reset)=([\w-]+)$/),mode=token?(token[1]==='verify'?'Verify email':'Reset password'):authMode;
   const authFields=mode==='Verify email'?[]:mode==='Reset password'?[['password','New password (12 characters minimum)','password!']]:[['email','Email','email!']];
   if(mode==='Create account')authFields.unshift(['name','Full name','text!']);
-  if(['Sign in','Create account'].includes(mode))authFields.push(['password',mode==='Sign in'?'Password':'Password (12 characters minimum)','password!']);
-  if(mode==='Create account')authFields.push(['invite','Institution invitation code (optional)']);
+  if(['Sign in','Create account'].includes(mode))authFields.push(['password',mode==='Sign in'?'StudentOS password':'StudentOS password (12 characters minimum)','password!']);
+  if(mode==='Create account')authFields.push(['invite','Email-specific invitation code (optional)'],['join_code','Shared STUDENTOS join code (optional)']);
   const note=h('p',{role:'status',class:'muted'});
   const f=form(authFields,{},mode,async body=>{
     const paths={'Sign in':'login','Create account':'register','Forgot password':'email/reset','Resend verification':'email/verify','Verify email':'verify','Reset password':'reset'};
@@ -34,6 +35,13 @@ function auth(){
   note.id='authnote';
   const choices=['Sign in','Create account','Forgot password','Resend verification'].filter(s=>s!==mode).map(s=>btn(s,()=>{history.replaceState(null,'','/');authMode=s;auth()}));
   app.replaceChildren(h('main',{class:'panel auth',id:'content'},h('div',{class:'brand'},'StudentOS'),h('h1',{},mode),h('div',{class:'tabs'},...choices),note,f));
+  if(mode==='Create account')api('auth/setup').then(setup=>{
+    const notes=[];
+    if(setup.institution_domain)notes.push(`Verified @${setup.institution_domain} accounts join ${setup.institution_name} automatically as students.`);
+    if(setup.shareable_join_enabled)notes.push('Other email addresses can join with the shared code.');
+    if(notes.length)notes.push('After creating and verifying your StudentOS account, connect Gmail from Connections.');
+    note.textContent=notes.join(' ');
+  }).catch(()=>{});
 }
 async function all(kind){
   let result=[];
@@ -60,7 +68,7 @@ async function render(){
   theme();shell();main.append(empty('Loading workspace…'));
   try{
     const routes={
-      Overview:{tasks:'items/tasks?limit=20',messages:'items/messages?limit=10',overview:'overview'},
+      Overview:{tasks:'items/tasks?limit=20',messages:'items/messages?limit=50',overview:'overview'},
       Inbox:{messages:'items/messages'},Tasks:{tasks:'items/tasks',calendar:'items/calendar'},
       Calendar:{calendar:'items/calendar',tasks:'items/tasks'},
       Announcements:{publications:'publications',promotion:'promotions/payment'},'Campus events':{publications:'publications'},
@@ -90,7 +98,7 @@ function edit(kind,record={},extra={}){
 }
 function promotionPayment(){
   const payment=data.promotion;
-  if(!payment?.configured)return h('p',{class:'muted'},'The UPI QR will appear here after the institution adds its UPI ID.');
+  if(!payment?.configured)return h('div',{class:'promotion-pay'},h('div',{class:'qr-placeholder','aria-label':'UPI QR placeholder'},h('strong',{},'QR'),h('span',{},'To be added')),h('p',{class:'muted'},'The institution’s UPI QR will be added here once its UPI ID is set.'));
   return h('div',{class:'promotion-pay'},h('img',{src:'/api/promotions/qr.svg',alt:'UPI QR code for event promotion',width:220,height:220}),h('div',{},h('strong',{},'UPI payment QR'),h('p',{},[payment.payee,payment.upi_id].filter(Boolean).join(' · ')),h('p',{class:'muted'},'Apply first. Pay only after an administrator confirms the price by email, then enter that agreed amount in your UPI app.'),h('p',{class:'muted'},'StudentOS does not process or verify payments.')));
 }
 function promoteEvent(){
@@ -111,12 +119,21 @@ function tabRow(options,active,select){
 }
 async function flags(r,values){await api('messages/'+r.id,'PATCH',values);await render()}
 function message(r){
-  return card(r.title,[r.source,r.sender,r.category,r.unread?'Unread':'Read'].filter(Boolean).join(' · '),r.body.slice(0,180),actionBar(btn('Open message',async()=>{
+  const mailLink=safeLink(r.source==='Gmail'?'Open in Gmail':'Open original email',r.url);
+  const nextStep=r.action_required||r.suggested_deadline;
+  const meta=[r.source,r.sender,r.category,r.unread?'Unread':'Read',r.action_required?'Possible task':'',r.suggested_deadline?'Possible deadline: '+dayDate(r.suggested_deadline):''].filter(Boolean).join(' · ');
+  const makeTask=(suggestion={})=>{
+    const deadline=r.suggested_deadline||suggestion.date_suggestion||'';
+    const due=deadline?new Date(deadline+'T23:59:00').toISOString():'';
+    edit('tasks',{title:r.title,notes:r.body.slice(0,16000),category:r.suggested_category||suggestion.category||r.category||'Personal',due},{source_id:r.id});
+  };
+  return card(r.title,meta,r.body.slice(0,180),actionBar(mailLink,nextStep?btn('Create task',()=>makeTask()):null,btn('Open message',async()=>{
     if(r.unread)await flags(r,{unread:false});
     const suggestion=await api('messages/'+r.id+'/suggestion');
-    dialog(r.title,h('div',{},h('p',{class:'meta'},r.source+' · '+r.sender),h('p',{class:'bodytext'},r.body),suggestion.classification?h('p',{class:'meta'},[suggestion.classification.primary_category,suggestion.classification.priority+' priority',suggestion.classification.corrected?'Edited by you':suggestion.classification.confidence].join(' · ')):null,safeLink('Open original',r.url),
-      suggestion.basis?h('p',{},'Possible deadline in source: '+suggestion.basis):null,
-      actionBar(btn('Create task',()=>edit('tasks',{title:r.title,notes:r.body.slice(0,16000),category:suggestion.category},{source_id:r.id})),
+    dialog(r.title,h('div',{},h('p',{class:'meta'},r.source+' · '+r.sender),h('p',{class:'bodytext'},r.body),suggestion.classification?h('p',{class:'meta'},[suggestion.classification.primary_category,suggestion.classification.priority+' priority',suggestion.classification.corrected?'Edited by you':suggestion.classification.confidence].join(' · ')):null,safeLink(r.source==='Gmail'?'Open in Gmail':'Open original email',r.url),
+      suggestion.date_suggestion?h('p',{},'Possible deadline: '+dayDate(suggestion.date_suggestion)+' · '+suggestion.basis):null,
+      suggestion.action_required?h('p',{class:'muted'},'This email may need a follow-up. Check it before adding a task.'):null,
+      actionBar(btn('Create task',()=>makeTask(suggestion)),
       btn('Ask AI',()=>dialog('Review with AI',h('div',{},h('p',{},'Send this message to the configured AI provider for a suggested category and summary?'),btn('Send for review',async()=>{
         const v=await api('messages/'+r.id+'/assist','POST');dialog('Classification suggestion',v.advice?h('div',{},h('h3',{},v.advice.category),h('p',{},v.advice.summary),h('blockquote',{},v.advice.evidence),btn('Apply category',async()=>{await flags(r,{category:v.advice.category});document.querySelector('dialog').close()})):empty(v.message));
       })))),btn('Change category',()=>dialog('Message category',form([['category','Category','text!']],r,'Save',async body=>{await flags(r,body);document.querySelector('dialog').close()}))))));
@@ -160,7 +177,8 @@ function settings(){
   }));
   const profile=form([['name','Full name','text!'],['timezone','Display time zone','text!'],['theme','Appearance','select',['auto','light','dark']]],user,'Save profile',async v=>{await api('auth/me','PATCH',v);user=await api('auth/me');await render();toast('Profile saved.')});
   const prefs=form([['reminders','Workspace reminders','checkbox'],['email_enabled','Also email me reminders','checkbox'],['quiet_start','Quiet hours start (0–23)','number'],['quiet_end','Quiet hours end (same hour disables)','number']],data.prefs,'Save preferences',async v=>{await api('preferences','PUT',v);toast('Preferences saved.')});
-  return h('div',{class:'grid'},panel('Profile',picture,user.personal?btn('Join institution',()=>dialog('Accept institution invitation',form([['invite','Invitation code','text!']],{},'Join',async v=>{await api('admin/accept-invite','POST',v);user=await api('auth/me');document.querySelector('dialog').close();await render()}))):null,h('p',{class:'meta'},user.email+' · '+user.role+' · '+user.institution),profile,actionBar(btn('Sign out',async()=>{await api('auth/logout','POST');user=null;data={};search='';location.hash='';auth()}))),panel('Notifications',prefs),panel('Your data',
+  const joinInstitution=user.domain_join_available?btn('Join '+user.domain_institution_name,async()=>{await api('auth/join-institution','POST',{});user=await api('auth/me');await render();toast('Joined '+user.institution+'.')}):user.shareable_join_available?btn('Join '+user.domain_institution_name+' with code',()=>dialog('Join '+user.domain_institution_name,form([['join_code','Shared STUDENTOS join code','text!']],{},'Join',async v=>{await api('auth/join-institution','POST',v);user=await api('auth/me');document.querySelector('dialog').close();await render();toast('Joined '+user.institution+'.')}))):user.personal?btn('Join institution with invitation',()=>dialog('Accept institution invitation',form([['invite','Invitation code','text!']],{},'Join',async v=>{await api('admin/accept-invite','POST',v);user=await api('auth/me');document.querySelector('dialog').close();await render()}))):null;
+  return h('div',{class:'grid'},panel('Profile',picture,joinInstitution,h('p',{class:'meta'},user.email+' · '+user.role+' · '+user.institution),profile,actionBar(btn('Sign out',async()=>{await api('auth/logout','POST');user=null;data={};search='';location.hash='';auth()}))),panel('Notifications',prefs),panel('Your data',
     btn('Export workspace data',async()=>{const json=await api('privacy/export');const url=URL.createObjectURL(new Blob([JSON.stringify(json,null,2)],{type:'application/json'}));const a=h('a',{href:url,download:'studentos-data.json'});a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}),
     btn('Delete account',()=>dialog('Permanently delete your account and publications?',form([['password','Confirm password','password!']],{},'Permanently delete',async body=>{
       await api('privacy/delete','POST',body);document.querySelector('dialog').close();user=null;data={};search='';location.hash='';auth();
@@ -208,7 +226,8 @@ function paint(){
   if(page==='Overview'){
     main.append(stats());
     const tasks=data.tasks.filter(t=>t.status!=='completed'&&t.status!=='cancelled');
-    main.append(h('div',{class:'grid'},panel('Upcoming work',...list(tasks.slice(0,5),task,'No open tasks.')),panel('Recent messages',...list(data.messages.filter(m=>!m.archived).slice(0,4),message,'Your inbox is empty.'))));return;
+    const followups=data.messages.filter(m=>m.source==='Gmail'&&!m.archived&&(m.action_required||m.suggested_deadline)).slice(0,6);
+    main.append(h('div',{class:'grid'},panel('Tasks and deadlines',...list(tasks.slice(0,8),task,'No open tasks yet. Create a task from an email when you spot something to do.')),panel('Possible next steps from Gmail',h('p',{class:'muted'},'Suggestions come from the synced email preview. Open the email to confirm the full details.'),...list(followups,message,'No possible follow-ups found in the latest email previews.')),panel('Recent messages',...list(data.messages.filter(m=>!m.archived).slice(0,4),message,'Your inbox is empty.'))));return;
   }
   if(page==='Inbox'){
     const selected=filters.inbox||'Active';

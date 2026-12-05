@@ -11,6 +11,8 @@ Local terminal runs read exported environment variables. Docker Compose reads th
 | DB_PASSWORD | Compose database bootstrap password. Supply the matching URL-encoded password in DATABASE_URL. |
 | SMTP_HOST, SMTP_PORT | SMTP relay with STARTTLS. Port defaults to 587. |
 | SMTP_USER, SMTP_PASSWORD, MAIL_FROM | SMTP credentials and sender address. The email sender must be verified with the relay. |
+| INSTITUTION_DOMAIN, INSTITUTION_NAME | Optional exact email domain that verified accounts can use to join a shared student workspace. Matching addresses join as students; admin rights still require an administrator invitation. |
+| INSTITUTION_JOIN_CODE | Optional shared student join code for other verified email addresses. Anyone who receives it can join as a student; keep it in the host's secret settings, not in source control. |
 | PROMOTION_UPI_ID | Public UPI ID encoded in the event-promotion QR. Leave unset until the institution chooses its payment account. The QR has no preset amount. |
 | PROMOTION_PAYEE | Optional payee label in the UPI QR; the UPI app may show the registered account name instead. |
 | MAIL_MODE, MAIL_DIR | Set MAIL_MODE=file only for loopback development. MAIL_DIR defaults to var/mail. Message files contain one-time links. |
@@ -50,3 +52,7 @@ Connections shows setup-required, disconnected, last completed sync and errors. 
 ## Event promotion requests
 
 Signed-in students can apply to promote an event from Announcements. StudentOS emails the application to verified administrators at that institution; it does not store the application or provide a review queue. Administrators negotiate the price by email. After the price is confirmed, the applicant can scan the no-amount UPI QR shown on Announcements and enter that agreed amount. Campus events displays only published events. StudentOS does not collect or verify payments. The QR appears only after `PROMOTION_UPI_ID` is configured.
+
+When `INSTITUTION_DOMAIN` and `INSTITUTION_NAME` are set, verified signups at that exact domain join one shared workspace as students. Existing personal accounts at that domain can join from Settings. They cannot gain admin access through domain matching; an institution administrator invitation is still required for admin rights.
+
+When `INSTITUTION_JOIN_CODE` is set, other verified email accounts can enter the shared code during signup or from Settings. It grants student membership only. Rotate or remove it if it is shared more widely than intended.

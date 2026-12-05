@@ -26,6 +26,7 @@ class Credentials(Input):
 class Register(Credentials):
     name: str = Field(min_length=1, max_length=90)
     invite: str = Field(default="", max_length=200)
+    join_code: str = Field(default="", max_length=200)
 
 class Email(Input):
     email: str = Field(max_length=254)
@@ -62,6 +63,33 @@ def limited(bucket, maximum=12):
         count = db.execute("SELECT count FROM attempts WHERE bucket=?", (digest(bucket),)).fetchone()[0]
     if count > maximum:
         raise HTTPException(429, "Please try again in 15 minutes.")
+
+def institution_domain():
+    domain=os.getenv("INSTITUTION_DOMAIN","").strip().lower().lstrip("@")
+    return domain if re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}",domain) else ""
+
+def institution_for_email(db,email):
+    domain=institution_domain()
+    if not domain or email.rsplit("@",1)[-1].lower()!=domain:
+        return None
+    return shared_institution(db)
+
+def shared_institution(db):
+    domain=institution_domain()
+    if not domain:
+        return None
+    row=db.execute("SELECT institution FROM institution_domains WHERE domain=?",(domain,)).fetchone()
+    if row:
+        return row["institution"]
+    inst=uid()
+    name=os.getenv("INSTITUTION_NAME","").strip()[:100] or domain.split(".")[0].title()
+    db.execute("INSERT INTO institutions(id,name,personal) VALUES(?,?,0)",(inst,name))
+    db.execute("INSERT INTO institution_domains VALUES(?,?)",(domain,inst))
+    return inst
+
+def valid_join_code(code):
+    configured=os.getenv("INSTITUTION_JOIN_CODE","")
+    return bool(configured and code and hmac.compare_digest(digest(code),digest(configured)))
 
 def principal(request: Request):
     with connection() as db:
@@ -104,6 +132,8 @@ def challenge(db,user,email,purpose):
 @router.post("/register",status_code=202)
 def register(data:Register, request:Request):
     limited("register:"+request.client.host,20)
+    if data.join_code:
+        limited("join-code:"+request.client.host,8)
     email = data.email.strip().lower()
     if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+",email) or len(data.password)<12 or not data.name.strip():
         raise HTTPException(422,"Enter your name, a valid email and a password of at least 12 characters.")
@@ -112,14 +142,27 @@ def register(data:Register, request:Request):
         if db.execute("SELECT 1 FROM users WHERE email=?",(email,)).fetchone():
             return {"message":"Existing accounts can sign in or request another verification link."}
         user = uid()
+        if data.invite and data.join_code:
+            raise HTTPException(422,"Use one institution code at a time.")
         if data.invite:
             invite=db.execute("DELETE FROM invitations WHERE digest=? AND email=? AND expires>? RETURNING *",(digest(data.invite),email,now())).fetchone()
             if not invite:
                 raise HTTPException(422,"Invalid or expired invitation.")
             inst,role,dept,club,course = [invite[k] for k in ("institution_id","role","department","club","course")]
+        elif data.join_code:
+            if not valid_join_code(data.join_code):
+                raise HTTPException(422,"The institution join code is incorrect or unavailable.")
+            inst=shared_institution(db)
+            if not inst:
+                raise HTTPException(503,"Institution joining is not configured yet.")
+            role,dept,club,course="student","","",""
         else:
-            inst,role,dept,club,course=uid(),"student","","",""
-            db.execute("INSERT INTO institutions(id,name,personal) VALUES(?,?,1)",(inst,"Personal workspace"))
+            inst=institution_for_email(db,email)
+            if inst:
+                role,dept,club,course="student","","",""
+            else:
+                inst,role,dept,club,course=uid(),"student","","",""
+                db.execute("INSERT INTO institutions(id,name,personal) VALUES(?,?,1)",(inst,"Personal workspace"))
         db.execute("INSERT INTO users(id,email,password,name) VALUES(?,?,?,?)",(user,email,encode(data.password),data.name.strip()))
         db.execute("INSERT INTO memberships VALUES(?,?,?,?,?,?)",(user,inst,role,dept,club,course))
         challenge(db,user,email,"verify")
@@ -131,12 +174,18 @@ def login(data:Credentials,request:Request,response:Response):
     email=data.email.strip().lower()
     limited("identity:"+email)
     with connection() as db:
+        db.execute("BEGIN IMMEDIATE")
         row=db.execute("SELECT * FROM users WHERE email=?",(email,)).fetchone()
         encoded=row["password"] if row else "scrypt3."+"00"*16+"."+"0"*128
         if not matches(data.password,encoded) or not row:
             raise HTTPException(401,"Email or password is incorrect.")
         if not row["verified"]:
             raise HTTPException(403,"Verify your email before signing in.")
+        membership=db.execute("SELECT m.institution_id,m.role,i.personal FROM memberships m JOIN institutions i ON i.id=m.institution_id WHERE m.user_id=?",(row["id"],)).fetchone()
+        target=institution_for_email(db,email)
+        if target and membership["personal"] and membership["role"]=="student":
+            db.execute("UPDATE memberships SET institution_id=?,department='',club='',course='' WHERE user_id=?",(target,row["id"]))
+            audit(db,row["id"],"institution.joined",target)
         token=secrets.token_urlsafe(32)
         db.execute("INSERT INTO sessions VALUES(?,?,?)",(digest(token),row["id"],now()+604800))
         response.set_cookie("sid",token,httponly=True,secure=origin().startswith("https://"),samesite="lax",max_age=604800)
@@ -182,7 +231,37 @@ def send_link(purpose:str,data:Email,request:Request):
 
 @router.get("/me")
 def me(user=Depends(principal)):
-    return user
+    result=dict(user)
+    domain=institution_domain()
+    result["domain_join_available"]=bool(domain and user["personal"] and user["role"]=="student" and user["email"].rsplit("@",1)[-1].lower()==domain)
+    result["domain_institution_name"]=os.getenv("INSTITUTION_NAME","").strip() or (domain.split(".")[0].title() if domain else "")
+    result["shareable_join_available"]=bool(os.getenv("INSTITUTION_JOIN_CODE") and user["personal"] and user["role"]=="student")
+    return result
+
+@router.get("/setup")
+def setup():
+    domain=institution_domain()
+    return {"institution_domain":domain,"institution_name":os.getenv("INSTITUTION_NAME","").strip() or (domain.split(".")[0].title() if domain else ""),"shareable_join_enabled":bool(os.getenv("INSTITUTION_JOIN_CODE"))}
+
+class JoinCode(Input):
+    join_code: str = Field(default="", max_length=200)
+
+@router.post("/join-institution")
+def join_institution(data:JoinCode,request:Request,user=Depends(principal)):
+    if not user["personal"] or user["role"]!="student":
+        raise HTTPException(409,"This account is already part of an institution.")
+    if data.join_code:
+        limited("join-code:"+(request.client.host if request.client else user["id"]),8)
+    with connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        institution=institution_for_email(db,user["email"])
+        if not institution and data.join_code and valid_join_code(data.join_code):
+            institution=shared_institution(db)
+        if not institution:
+            raise HTTPException(403,"This verified account does not match the enabled email domain. Enter a valid shared join code if you have one.")
+        db.execute("UPDATE memberships SET institution_id=?,role='student',department='',club='',course='' WHERE user_id=?",(institution,user["id"]))
+        audit(db,user["id"],"institution.joined",institution)
+    return {"joined":True}
 
 @router.patch("/me")
 def profile(data:Profile,user=Depends(principal)):

@@ -4,7 +4,6 @@ import re
 from datetime import datetime
 from urllib.parse import urlencode, urlsplit
 
-import segno
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 from pydantic import Field, field_validator
@@ -73,6 +72,7 @@ def promotion_qr(user=Depends(principal)):
     details = payment_details()
     if not details["configured"]:
         raise HTTPException(404, "The institution’s UPI payment details are not configured yet.")
+    import segno
     qr = segno.make(details["uri"], error="M")
     svg = qr.svg_data_uri(scale=6, border=3, dark="#16392f", light="#ffffff")
     document = base64.b64decode(svg.split(",", 1)[1]).decode("utf-8")

@@ -27,14 +27,15 @@ class WorkspaceTest(unittest.TestCase):
                     db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
             self.addCleanup(cleanup_schema)
             db_url=make_conninfo(url,options="-c search_path="+schema)
-        env=patch.dict(os.environ,DATABASE_URL=db_url,APP_ENV="test",SMTP_HOST="",GOOGLE_CLIENT_ID="",MICROSOFT_CLIENT_ID="",AI_API_KEY="",STUDENTOS_DB=self.folder.name+"/db",MAIL_MODE="file",MAIL_DIR=self.folder.name+"/mail",APP_ORIGIN="http://127.0.0.1:8000")
+        env=patch.dict(os.environ,DATABASE_URL=db_url,APP_ENV="test",SMTP_HOST="",GOOGLE_CLIENT_ID="",MICROSOFT_CLIENT_ID="",AI_API_KEY="",STUDENTOS_DB=self.folder.name+"/db",MAIL_MODE="file",MAIL_DIR=self.folder.name+"/mail",APP_ORIGIN="http://127.0.0.1:8000",INSTITUTION_DOMAIN="iimraipur.ac.in",INSTITUTION_NAME="IIM Raipur",INSTITUTION_JOIN_CODE="test-shared-code")
         env.start()
         self.addCleanup(env.stop)
         self.client=TestClient(app,headers={"Origin":os.environ["APP_ORIGIN"]})
         self.client.__enter__()
         self.addCleanup(self.client.__exit__,None,None,None)
-    def account(self,email):
+    def account(self,email,join_code=""):
         data={"email":email,"password":"test-only-password","name":"Test user"}
+        if join_code:data["join_code"]=join_code
         self.assertEqual(self.client.post("/api/auth/register",json=data).status_code,202)
         newest=max(Path(os.environ["MAIL_DIR"]).glob("*"),key=lambda p:p.stat().st_mtime_ns)
         token=re.search(r'#verify=([\w-]+)',newest.read_text())[1]

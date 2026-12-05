@@ -13,6 +13,9 @@ class Records(WorkspaceTest):
         self.assertEqual(self.client.get("/api/overview").json()["completed"],1)
         self.assertEqual(self.client.post("/api/calendar",json={"title":"Review","starts":task["due"],"ends":task["due"]}).status_code,422)
         self.assertEqual(self.client.post("/api/links",json={"title":"ERP","url":"javascript:foo"}).status_code,422)
+        mail=self.client.get("/api/items/messages").json()[0]
+        self.assertTrue(mail["action_required"])
+        self.assertEqual(mail["suggested_category"],"Assignments")
         self.account("b@example.test")
         self.assertEqual(self.client.get("/api/items/tasks").json(),[])
         self.assertEqual(self.client.post("/api/tasks",json=payload).status_code,404)
@@ -20,6 +23,8 @@ class Records(WorkspaceTest):
         self.assertEqual(self.client.patch("/api/messages/"+msg["id"],json={"saved":True}).status_code,404)
         self.assertEqual(suggest("Submit on Friday")["date_suggestion"],"")
         self.assertEqual(suggest("Deadline: 2026-12-18")["date_suggestion"],"2026-12-18")
+        self.assertEqual(suggest("Assignment deadline: 18 December 2026")["date_suggestion"],"2026-12-18")
+        self.assertEqual(suggest("Please submit the form by 18/12/2026")["date_suggestion"],"2026-12-18")
     def test_publishing(self):
         a=self.account("a@example.test")
         data={"title":"Midterm","body":"Room 3","kind":"announcement","department":"MBA"}
@@ -35,3 +40,19 @@ class Records(WorkspaceTest):
         with connection() as db:
             db.execute("UPDATE memberships SET department='MBA' WHERE user_id=?",(b["id"],))
         self.assertEqual(self.client.get("/api/publications").json()[0]["id"],pub)
+
+    def test_college_domain_joins_shared_workspace(self):
+        first=self.account("first@iimraipur.ac.in")
+        second=self.account("second@iimraipur.ac.in")
+        self.assertEqual(first["institution_id"],second["institution_id"])
+        self.assertEqual(first["institution"],"IIM Raipur")
+        self.assertEqual(first["role"],"student")
+        self.assertFalse(first["personal"])
+
+    def test_shared_code_joins_other_email_as_student(self):
+        outsider=self.account("outsider@gmail.com",join_code="test-shared-code")
+        campus=self.account("student@iimraipur.ac.in")
+        self.assertEqual(outsider["institution_id"],campus["institution_id"])
+        self.assertEqual(outsider["institution"],"IIM Raipur")
+        self.assertEqual(outsider["role"],"student")
+        self.assertFalse(outsider["personal"])
