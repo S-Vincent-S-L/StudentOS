@@ -56,4 +56,6 @@ from .extras import router as extras
 app.include_router(extras)
 from .privacy import router as privacy
 app.include_router(privacy)
+from .promotions import router as promotions
+app.include_router(promotions)
 app.mount("/",StaticFiles(directory=ROOT/"web",html=True))

@@ -12,6 +12,7 @@ const fields={
  links:[['title','Link name','text!'],['url','HTTPS URL','url!'],['category','Category'],['pinned','Pin to top','checkbox'],['position','Sort position','number']],
  publications:[['title','Title','text!'],['body','Details','area!'],['category','Category'],['audience','Audience','select',['all','student','faculty','club','admin']],['department','Department (blank for all)'],['course','Course (blank for all)'],['starts','Starts','datetime-local'],['expires','Visible until','datetime-local'],['registration_deadline','Registration closes','datetime-local'],['review','Publication status','select',['published','submitted','draft']],['location','Location'],['url','Registration or information link','url'],['pinned','Pin','checkbox']]
 };
+const promotionFields=[['title','Event title','text!'],['details','What should students know?','area!'],['starts','Event date and time','datetime-local!'],['location','Location'],['url','Event information link (optional)','url']];
 const names={tasks:'task',calendar:'calendar event',messages:'message',links:'quick link',publications:'publication'};
 function theme(){document.documentElement.dataset.theme=user?.theme==='auto'?(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light'):user?.theme||'light'}
 function navigate(p){location.hash=encodeURIComponent(p)}
@@ -62,7 +63,7 @@ async function render(){
       Overview:{tasks:'items/tasks?limit=20',messages:'items/messages?limit=10',overview:'overview'},
       Inbox:{messages:'items/messages'},Tasks:{tasks:'items/tasks',calendar:'items/calendar'},
       Calendar:{calendar:'items/calendar',tasks:'items/tasks'},
-      Announcements:{publications:'publications'},'Campus events':{publications:'publications'},
+      Announcements:{publications:'publications',promotion:'promotions/payment'},'Campus events':{publications:'publications'},
       'Quick links':{links:'items/links',campusLinks:'campus-links'},Notifications:{notifications:'notifications'},
       Insights:{overview:'overview',insights:'insights'},Connections:{integrations:'integrations'},Settings:{prefs:'preferences'}
     };
@@ -86,6 +87,18 @@ function edit(kind,record={},extra={}){
     await api(kind+(record.id?'/'+record.id:''),record.id?'PUT':'POST',{...body,...extra});
     document.querySelector('dialog').close();await render();toast('Saved.');
   }));
+}
+function promotionPayment(){
+  const payment=data.promotion;
+  if(!payment?.configured)return h('p',{class:'muted'},'The UPI QR will appear here after the institution adds its UPI ID.');
+  return h('div',{class:'promotion-pay'},h('img',{src:'/api/promotions/qr.svg',alt:'UPI QR code for event promotion',width:220,height:220}),h('div',{},h('strong',{},'UPI payment QR'),h('p',{},[payment.payee,payment.upi_id].filter(Boolean).join(' · ')),h('p',{class:'muted'},'Apply first. Pay only after an administrator confirms the price by email, then enter that agreed amount in your UPI app.'),h('p',{class:'muted'},'StudentOS does not process or verify payments.')));
+}
+function promoteEvent(){
+  const submit=form(promotionFields,{},'Email application',async body=>{
+    const result=await api('promotions/requests','POST',body);
+    document.querySelector('dialog').close();toast(result.message);
+  });
+  dialog('Apply to promote an event',h('div',{},h('p',{class:'muted spaced'},'Your application is emailed to the institution administrators. They will contact you by email to agree on the price. After the price is confirmed, pay the agreed amount using the UPI QR on Announcements.'),submit));
 }
 function remove(kind,r){
   dialog('Delete '+names[kind]+'?',h('div',{},h('p',{},r.title),actionBar(btn('Cancel',()=>document.querySelector('dialog').close()),btn('Delete',async()=>{
@@ -180,7 +193,7 @@ function paint(){
   if(!main)return;
   const searching=!!search.trim(),kind=kinds[page];
   const canPublish=['faculty','admin','club'].includes(user.role);
-  const add=kind?btn('New '+names[kind],()=>edit(kind),true):canPublish&&['Announcements','Campus events'].includes(page)?btn('Publish',()=>edit('publications',{}, {kind:page==='Announcements'?'announcement':'event'}),true):null;
+  const add=kind?btn('New '+names[kind],()=>edit(kind),true):page==='Announcements'&&canPublish?btn('Publish announcement',()=>edit('publications',{}, {kind:'announcement'}),true):page==='Campus events'&&canPublish?btn('Publish event',()=>edit('publications',{}, {kind:'event'}),true):null;
   main.replaceChildren(h('div',{class:'heading'},h('h1',{},searching?'Search results':page),searching?null:add));
   if(searching){
     for(const [key,label,mapper] of [['tasks','Tasks',task],['messages','Inbox',message],['calendar','Calendar',eventCard],['links','Quick links',linkCard],['publications','Campus',publication]]){
@@ -229,7 +242,11 @@ function paint(){
   if(page==='Quick links'){main.append(...list(data.links,linkCard,'Save a campus portal or personal link.'),panel('Institution links',...list(data.campusLinks,r=>card(r.title,r.category,null,actionBar(safeLink('Open link',r.url),user.role==='admin'?btn('Remove campus link',()=>dialog('Remove campus link?',btn('Confirm removal',async()=>{await api('campus-links/'+r.id,'DELETE');document.querySelector('dialog').close();await render()}))):null)),'No campus links published.'),
       user.role==='admin'?btn('Add institution link',()=>dialog('Institution link',form(fields.links.slice(0,3),{},'Publish',async v=>{await api('campus-links','POST',v);document.querySelector('dialog').close();await render()}))):null));return}
   if(['Announcements','Campus events'].includes(page)){
-    main.append(...list(data.publications.filter(p=>p.kind===(page==='Campus events'?'event':'announcement')),publication,'No publications for your audience.'));return;
+    if(page==='Announcements'){
+      main.append(panel('Promote your event',h('p',{},'Apply to have your event featured in campus announcements. Your application is emailed to the admin.'),btn('Apply for event promotion',promoteEvent,true),promotionPayment()));
+    }
+    const rows=data.publications.filter(p=>p.kind===(page==='Campus events'?'event':'announcement')&&(page!=='Campus events'||p.review==='published'));
+    main.append(...list(rows,publication,page==='Campus events'?'No published campus events yet.':'No publications for your audience.'));return;
   }
   if(page==='Notifications'){main.append(...list(data.notifications,r=>card(r.title,date(r.created*1000),r.unread?'Unread reminder':'Read reminder',r.unread?btn('Mark read',async()=>{await api('notifications/'+r.id+'/read','POST');await render()}):null),'No reminders yet.'));return}
   if(page==='Connections'){

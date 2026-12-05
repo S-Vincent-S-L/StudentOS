@@ -11,6 +11,8 @@ Local terminal runs read exported environment variables. Docker Compose reads th
 | DB_PASSWORD | Compose database bootstrap password. Supply the matching URL-encoded password in DATABASE_URL. |
 | SMTP_HOST, SMTP_PORT | SMTP relay with STARTTLS. Port defaults to 587. |
 | SMTP_USER, SMTP_PASSWORD, MAIL_FROM | SMTP credentials and sender address. The email sender must be verified with the relay. |
+| PROMOTION_UPI_ID | Public UPI ID encoded in the event-promotion QR. Leave unset until the institution chooses its payment account. The QR has no preset amount. |
+| PROMOTION_PAYEE | Optional payee label in the UPI QR; the UPI app may show the registered account name instead. |
 | MAIL_MODE, MAIL_DIR | Set MAIL_MODE=file only for loopback development. MAIL_DIR defaults to var/mail. Message files contain one-time links. |
 | GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET | Web application credentials from the Google Cloud project with Gmail API enabled. |
 | MICROSOFT_CLIENT_ID, MICROSOFT_CLIENT_SECRET | Microsoft Entra web app credentials. The adapter supports organizational accounts. |
@@ -44,3 +46,7 @@ For the optional Teams channel, register `APP_ORIGIN/api/integrations/teams/call
 ## Operational behavior
 
 Connections shows setup-required, disconnected, last completed sync and errors. The worker refreshes credentials server-side, claims work using a timed lease, commits one page with its checkpoint, and retries failures with backoff. Repeated pages upsert by connection and external ID. Removing a connection deletes its local credential and stops future reads. Prior imports remain available for personal use and account export. Provider-side grants can be revoked in the provider's account settings. No code sends email through the user's connected mailbox. WhatsApp capture is manual.
+
+## Event promotion requests
+
+Signed-in students can apply to promote an event from Announcements. StudentOS emails the application to verified administrators at that institution; it does not store the application or provide a review queue. Administrators negotiate the price by email. After the price is confirmed, the applicant can scan the no-amount UPI QR shown on Announcements and enter that agreed amount. Campus events displays only published events. StudentOS does not collect or verify payments. The QR appears only after `PROMOTION_UPI_ID` is configured.
