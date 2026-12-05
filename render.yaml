@@ -1,0 +1,68 @@
+# Render deployment draft for StudentOS.
+# Configure all sync:false values in Render; never commit credentials here.
+# Render's Singapore region is the closest available to the Supabase project in Mumbai.
+# Confirm the region and service plan before creating services; Render regions cannot be changed later.
+# The web app and worker both run migrations at startup. Review the Supabase schema before first start.
+
+envVarGroups:
+  - name: studentos-production-defaults
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: MAIL_MODE
+        value: smtp
+
+services:
+  - type: web
+    name: studentos-web
+    runtime: docker
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    autoDeployTrigger: "off"
+    envVars:
+      - fromGroup: studentos-production-defaults
+      - key: APP_ORIGIN
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: MAIL_FROM
+        sync: false
+      - key: TOKEN_KEY
+        sync: false
+
+  - type: worker
+    name: studentos-worker
+    runtime: docker
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: python -m app.worker
+    autoDeployTrigger: "off"
+    envVars:
+      - fromGroup: studentos-production-defaults
+      - key: APP_ORIGIN
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: MAIL_FROM
+        sync: false
+      - key: TOKEN_KEY
+        sync: false
