@@ -104,7 +104,11 @@ def queue(p:str,user=Depends(principal)):
     with connection() as db:
         if not db.execute("UPDATE accounts SET next_run=0 WHERE owner=? AND provider=? AND failures=0",(user["id"],p)).rowcount:
             raise HTTPException(409,"Connect the account or wait for the scheduled retry.")
-    return {"message":"Sync queued."}
+    if not sync_one(user["id"],p):
+        raise HTTPException(409,"A sync is already running. Refresh Connections shortly.")
+    with connection() as db:
+        row=db.execute("SELECT error FROM accounts WHERE owner=? AND provider=?",(user["id"],p)).fetchone()
+    return {"message":row["error"] or "Sync completed."}
 
 def get(url,token,params=None):
     r=httpx.get(url,headers={"Authorization":"Bearer "+token},params=params,timeout=15)
@@ -154,11 +158,14 @@ def graph_page(cursor,token):
         entries.append(dict(external_id=m["id"],title=m.get("subject") or "(No subject)",body=m.get("bodyPreview",""),sender=(m.get("from") or {}).get("emailAddress",{}).get("address",""),url=link if link.startswith("https://") else "",unread=int(not m.get("isRead",False)),created=int(datetime.fromisoformat(m["receivedDateTime"].replace("Z","+00:00")).timestamp())))
     return entries,{"url":data.get("@odata.nextLink") or data["@odata.deltaLink"]},"@odata.nextLink" in data
 
-def sync_one():
+def sync_one(owner=None,provider=None):
     lease=uid()
     with connection() as db:
         db.execute("BEGIN IMMEDIATE")
-        a=db.execute("SELECT * FROM accounts WHERE next_run<=? AND lease_until<=? ORDER BY next_run LIMIT 1",(now(),now())).fetchone()
+        if owner is not None and provider is not None:
+            a=db.execute("SELECT * FROM accounts WHERE owner=? AND provider=? AND next_run<=? AND lease_until<=? ORDER BY next_run LIMIT 1",(owner,provider,now(),now())).fetchone()
+        else:
+            a=db.execute("SELECT * FROM accounts WHERE next_run<=? AND lease_until<=? ORDER BY next_run LIMIT 1",(now(),now())).fetchone()
         if not a:
             return False
         db.execute("UPDATE accounts SET lease=?,lease_until=? WHERE id=?",(lease,now()+600,a["id"]))
