@@ -69,7 +69,7 @@ async function render(){
   try{
     const routes={
       Overview:{tasks:'items/tasks?limit=20',messages:'items/messages?limit=50',overview:'overview'},
-      Inbox:{messages:'items/messages'},Tasks:{tasks:'items/tasks',calendar:'items/calendar'},
+      Inbox:{messages:'items/messages'},Tasks:{tasks:'items/tasks',calendar:'items/calendar',messages:'items/messages'},
       Calendar:{calendar:'items/calendar',tasks:'items/tasks'},
       Announcements:{publications:'publications',promotion:'promotions/payment'},'Campus events':{publications:'publications'},
       'Quick links':{links:'items/links',campusLinks:'campus-links'},Notifications:{notifications:'notifications'},
@@ -147,6 +147,16 @@ async function toggleTask(r){
 }
 function task(r){
   return card(r.title,[r.due&&new Date(r.due)<new Date()&&!['completed','cancelled'].includes(r.status)?'Overdue':'',r.parent_id?'Subtask':'',r.status,r.priority,r.category,date(r.due)].filter(Boolean).join(' · '),r.notes,actionBar(btn(r.status==='completed'?'Reopen':'Complete',()=>toggleTask(r)),btn('Edit',()=>edit('tasks',r)),!r.parent_id?btn('Add subtask',()=>edit('tasks',{},{parent_id:r.id})):null,btn('Delete',()=>remove('tasks',r))));
+}
+function suggestedTask(r){
+  const deadline=r.suggested_deadline||'',due=deadline?new Date(deadline+'T23:59:00').toISOString():'';
+  const title=r.suggested_task_title||r.title,notes=(r.suggested_task_summary||r.body||'').slice(0,16000);
+  return card(title,[r.source+' email',r.suggested_category||r.category,deadline?'Possible deadline: '+dayDate(deadline):'Deadline not found'].filter(Boolean).join(' · '),notes,actionBar(safeLink('Open original email',r.url),btn('Review and add task',()=>edit('tasks',{title,notes,category:r.suggested_category||r.category||'Personal',due},{source_id:r.id}))));
+}
+function emailTaskSuggestions(){
+  const rows=(data.messages||[]).filter(m=>m.source==='Gmail'&&!m.archived&&(m.message_type==='task'||m.action_required||m.suggested_deadline))
+    .sort((a,b)=>(a.suggested_deadline||'9999').localeCompare(b.suggested_deadline||'9999')||b.created-a.created);
+  return panel('Suggested from email',h('p',{class:'muted'},'Review the original email before adding a suggestion to your task list.'),...list(rows.slice(0,12),suggestedTask,'No email tasks or explicit deadlines found. Sync Gmail to check for new messages.'));
 }
 function eventCard(r){
   if(r.origin==='task')return task(r);
@@ -248,8 +258,8 @@ function paint(){
     main.append(h('div',{class:'tabs'},select,category,triage,order),...list(selectedRows,message,'No messages in this view.'));return;
   }
   if(page==='Tasks'){
-    main.append(tabRow(['List','Board','Calendar'],view,v=>view=v));
-    if(view==='Calendar'){main.append(calendar());return}
+    main.append(btn('New task',()=>edit('tasks',{}),true),tabRow(['List','Board','Calendar'],view,v=>view=v));
+    if(view==='Calendar'){main.append(emailTaskSuggestions(),calendar());return}
     if(view==='List'){
       const status=h('select',{'aria-label':'Task status'},...['All statuses','todo','in progress','completed','cancelled','overdue'].map(v=>h('option',{value:v},v)));
       const order=h('select',{'aria-label':'Task order'},...['Due date','Priority','Title'].map(v=>h('option',{value:v},v)));
@@ -258,9 +268,9 @@ function paint(){
       const listTasks=data.tasks.filter(r=>status.value==='All statuses'||r.status===status.value||(status.value==='overdue'&&r.due&&new Date(r.due)<new Date()&&!['completed','cancelled'].includes(r.status)));
       if(order.value==='Title')listTasks.sort((a,b)=>a.title.localeCompare(b.title));
       if(order.value==='Priority'){const weight={high:0,normal:1,low:2};listTasks.sort((a,b)=>weight[a.priority]-weight[b.priority])}
-      main.append(h('div',{class:'tabs'},status,order),...list(listTasks,task,'No tasks in this view.'));return;
+      main.append(emailTaskSuggestions(),h('div',{class:'tabs'},status,order),...list(listTasks,task,'No tasks in this view.'));return;
     }
-    main.append(h('div',{class:'board'},...['todo','in progress','completed','cancelled'].map(s=>panel(s,...list(data.tasks.filter(t=>t.status===s),task,'No tasks.')))));return;
+    main.append(emailTaskSuggestions(),h('div',{class:'board'},...['todo','in progress','completed','cancelled'].map(s=>panel(s,...list(data.tasks.filter(t=>t.status===s),task,'No tasks.')))));return;
   }
   if(page==='Calendar'){main.append(h('a',{href:'/api/calendar/export.ics'},'Export events (.ics)'),calendar());return}
   if(page==='Quick links'){main.append(...list(data.links,linkCard,'Save a campus portal or personal link.'),panel('Institution links',...list(data.campusLinks,r=>card(r.title,r.category,null,actionBar(safeLink('Open link',r.url),user.role==='admin'?btn('Remove campus link',()=>dialog('Remove campus link?',btn('Confirm removal',async()=>{await api('campus-links/'+r.id,'DELETE');document.querySelector('dialog').close();await render()}))):null)),'No campus links published.'),

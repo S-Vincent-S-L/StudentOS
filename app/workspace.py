@@ -237,11 +237,14 @@ def suggest(text):
     month=r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?"
     date_token=r"(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}(?:st|nd|rd|th)?\s+"+month+r"\s+\d{4}|"+month+r"\s+\d{1,2}(?:st|nd|rd|th)?[,]?\s+\d{4})"
     action_words=r"submit|register|complete|finish|reply|respond|confirm|upload|fill\s+(?:in|out)|pay|attend|prepare|book|schedule|send|bring|review|read|sign|select|choose|apply|return|present|meet|join|collect|download"
-    direct=re.compile(r"\b(?:please|kindly|must|need to|required to|remember to|make sure to|action required:?|you are asked to)\s+(?:\w+\s+){0,2}(?:"+action_words+r")\b|\b(?:"+action_words+r")\b",re.I)
-    # Newsletters and routine FYIs often contain action words in footers; ignore those unless a real request/deadline appears.
+    directive=r"(?:please|kindly|must|need to|required to|remember to|make sure to|action required:?|you are asked to|do not forget to|students? (?:must|are required to|are requested to)|you (?:must|are required to|need to))"
+    # Exclude negative notices such as "please do not reply" before matching directives.
+    non_action=re.compile(r"\b(?:please\s+)?(?:do\s+not|don't|never)\s+(?:reply|respond|send|click|pay|download|open)\b",re.I)
+    direct=re.compile(r"\b"+directive+r"\s+(?:\w+\s+){0,2}(?:"+action_words+r")\b",re.I)
+    # Newsletter CTAs and advice are not tasks unless they contain a clear, positive instruction or a concrete dated action.
     newsletter=bool(re.search(r"unsubscribe|email preferences|weekly digest|newsletter",text,re.I))
-    request=bool(re.search(r"\b(?:please|kindly|must|required to|need to|action required|deadline|due date|no later than|by the end of)\b",text,re.I))
-    month_match=re.search(r"\b(?:due(?:\s+date)?|deadline|no\s+later\s+than|submit\b[^.\n]{0,60}?\bby|register\b[^.\n]{0,60}?\bby|reply\b[^.\n]{0,60}?\bby|complete\b[^.\n]{0,60}?\bby)\b[^.\n]{0,50}?"+date_token,text,re.I)
+    request=bool(re.search(r"\b(?:please|kindly|must|required to|need to|action required|deadline|due date|no later than|by the end of|students? are requested to)\b",text,re.I))
+    month_match=re.search(r"\b(?:due(?:\s+date)?|deadline|no\s+later\s+than|(?:submit|register|complete|apply|upload|return)\b[^.\n]{0,60}?\b(?:by|before))\b[^.\n]{0,50}?"+date_token,text,re.I)
     day=""
     if month_match:
         try:
@@ -249,10 +252,14 @@ def suggest(text):
             day=parse(month_match[1],dayfirst=True,fuzzy=False).date().isoformat()
         except (ValueError,OverflowError):
             pass
-    action=bool(day or direct.search(text)) and not (newsletter and not request and not day)
+    positive_directive=any(direct.search(s) and not non_action.search(s) for s in re.split(r"(?<=[.!?])\s+|\s*[•▪]\s*",text))
+    dated_action=bool(day and re.search(r"\b(?:submit|register|complete|apply|upload|return|respond|confirm|pay|attend|present)\b",month_match[0],re.I)) if month_match else False
+    action=positive_directive or dated_action
+    if newsletter and not positive_directive and not dated_action:
+        action=False
     urgent=bool(re.search(r"urgent|mandatory|final notice|action required|immediate action",text,re.I))
     sentences=[s.strip(" -\t") for s in re.split(r"(?<=[.!?])\s+|\s*[•▪]\s*",text) if s.strip()]
-    action_sentence=next((s for s in sentences if direct.search(s) and not re.search(r"unsubscribe|email preferences",s,re.I)),"") if action else ""
+    action_sentence=next((s for s in sentences if direct.search(s) and not non_action.search(s) and not re.search(r"unsubscribe|email preferences",s,re.I)),"") if action else ""
     if len(action_sentence)>420:
         action_sentence=action_sentence[:417].rsplit(" ",1)[0]+"…"
     # Keep the suggestion grounded in the sender's own words; never invent an action.
