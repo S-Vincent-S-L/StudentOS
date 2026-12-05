@@ -49,7 +49,7 @@ def run():
                 button("Sign in").click()
                 expect(p.get_by_role("heading",name="Overview")).to_be_visible()
                 goto("Inbox");button("New message").click()
-                p.get_by_label("Source",exact=True).select_option("WhatsApp")
+                p.locator("dialog select[name='source']").select_option("WhatsApp")
                 p.get_by_label("Subject").fill("Finance assignment")
                 p.get_by_label("Original message").fill("Submit the report. Deadline: 2026-12-20")
                 p.locator("dialog").get_by_role("button",name="Save",exact=True).click()
