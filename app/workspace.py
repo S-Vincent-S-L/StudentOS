@@ -165,7 +165,11 @@ def items(kind:Kind,q:str=Query("",max_length=200),offset:int=Query(0,ge=0),limi
         if kind=="messages":
             rows=db.execute(f"""SELECT m.*,coalesce(c.action_required,0) AS action_required,
                 coalesce(c.deadline,'') AS suggested_deadline,coalesce(c.evidence,'') AS deadline_evidence,
-                coalesce(c.subcategory,m.category) AS suggested_category
+                coalesce(c.subcategory,m.category) AS suggested_category,
+                coalesce(c.message_type,'information') AS message_type,
+                coalesce(c.task_title,'') AS suggested_task_title,
+                coalesce(c.task_summary,'') AS suggested_task_summary,
+                coalesce(c.task_confidence,'low') AS task_confidence
                 FROM messages m LEFT JOIN classifications c ON c.message=m.id
                 WHERE m.owner=? AND instr(lower(title),lower(?))>0 ORDER BY {order},m.id LIMIT ? OFFSET ?""",
                 (user["id"],q,limit,offset))
@@ -218,38 +222,76 @@ def remove(kind:Kind,record:str,user=Depends(principal)):
     return {"deleted":True}
 
 def suggest(text):
+    """Conservative, local-only mail triage. Input may be a full body, never persisted."""
+    text=re.sub(r"\s+"," ",text or "").strip()
     category="Personal"
-    for name,pattern in [("Assignments",r"assignment|submission"),("Examinations",r"exam|midterm"),("Placement and Career",r"internship|placement"),("Events",r"workshop|seminar"),("Administrative",r"fee|administration")]:
+    categories=[("Assignments",r"assignment|coursework|homework|submission|project|case study"),
+        ("Examinations",r"exam|midterm|quiz|test|assessment"),
+        ("Placement and Career",r"internship|placement|recruit(?:ment)?|job application|career fair|interview"),
+        ("Events",r"workshop|seminar|conference|webinar|event|orientation|guest lecture"),
+        ("Administrative",r"fee|administration|registrar|scholarship|form|document|verification")]
+    for name,pattern in categories:
         if re.search(pattern,text,re.I):
             category=name
             break
     month=r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?"
     date_token=r"(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}(?:st|nd|rd|th)?\s+"+month+r"\s+\d{4}|"+month+r"\s+\d{1,2}(?:st|nd|rd|th)?[,]?\s+\d{4})"
-    deadline_phrase=r"(?:due(?:\s+date)?|deadline|no\s+later\s+than|(?:submit|submission|register|reply|complete|respond|send)\b[^.\n]{0,35}?\bby)"
-    match=re.search(r"\b"+deadline_phrase+r"\b[^.\n]{0,50}?"+date_token,text,re.I)
+    action_words=r"submit|register|complete|finish|reply|respond|confirm|upload|fill\s+(?:in|out)|pay|attend|prepare|book|schedule|send|bring|review|read|sign|select|choose|apply|return|present|meet|join|collect|download"
+    direct=re.compile(r"\b(?:please|kindly|must|need to|required to|remember to|make sure to|action required:?|you are asked to)\s+(?:\w+\s+){0,2}(?:"+action_words+r")\b|\b(?:"+action_words+r")\b",re.I)
+    # Newsletters and routine FYIs often contain action words in footers; ignore those unless a real request/deadline appears.
+    newsletter=bool(re.search(r"unsubscribe|email preferences|weekly digest|newsletter",text,re.I))
+    request=bool(re.search(r"\b(?:please|kindly|must|required to|need to|action required|deadline|due date|no later than|by the end of)\b",text,re.I))
+    month_match=re.search(r"\b(?:due(?:\s+date)?|deadline|no\s+later\s+than|submit\b[^.\n]{0,60}?\bby|register\b[^.\n]{0,60}?\bby|reply\b[^.\n]{0,60}?\bby|complete\b[^.\n]{0,60}?\bby)\b[^.\n]{0,50}?"+date_token,text,re.I)
     day=""
-    if match:
+    if month_match:
         try:
             from dateutil.parser import parse
-            day=parse(match[1],dayfirst=True,fuzzy=False).date().isoformat()
+            day=parse(month_match[1],dayfirst=True,fuzzy=False).date().isoformat()
         except (ValueError,OverflowError):
             pass
-    urgent=bool(re.search(r"urgent|mandatory|final notice",text,re.I))
-    action=bool(day or re.search(r"submit|register|complete|finish|reply|respond|confirm|upload|fill\s+(?:in|out)|pay|attend|prepare|book|schedule|send|bring",text,re.I))
-    return {"primary_category":"Academic" if category in ("Assignments","Examinations") else category,"priority":"high" if urgent or day else "normal","urgency":"explicit" if urgent else "unspecified","confidence":"rule match" if category!="Personal" else "uncertain","category":category,"date_suggestion":day,"basis":match[0] if day else "", "action_required":action}
+    action=bool(day or direct.search(text)) and not (newsletter and not request and not day)
+    urgent=bool(re.search(r"urgent|mandatory|final notice|action required|immediate action",text,re.I))
+    sentences=[s.strip(" -\t") for s in re.split(r"(?<=[.!?])\s+|\s*[•▪]\s*",text) if s.strip()]
+    action_sentence=next((s for s in sentences if direct.search(s) and not re.search(r"unsubscribe|email preferences",s,re.I)),"") if action else ""
+    if len(action_sentence)>420:
+        action_sentence=action_sentence[:417].rsplit(" ",1)[0]+"…"
+    # Keep the suggestion grounded in the sender's own words; never invent an action.
+    task_title=action_sentence or ""
+    if task_title:
+        task_title=re.sub(r"^(?:hi|hello|dear)[^,]{0,50},\s*","",task_title,flags=re.I).strip()
+        if len(task_title)>237:
+            task_title=task_title[:234].rsplit(" ",1)[0]+"…"
+    kind="task" if action else ("newsletter" if newsletter else ("event" if category=="Events" else "information"))
+    confidence="high" if action and (request or day) else ("medium" if action else "low")
+    date_evidence=month_match[0] if day and month_match else ""
+    return {"primary_category":"Academic" if category in ("Assignments","Examinations") else category,
+        "priority":"high" if urgent else "normal","urgency":"urgent" if urgent else ("deadline" if day else "unspecified"),
+        "confidence":"local rules" if category!="Personal" else "uncertain","category":category,
+        "date_suggestion":day,"basis":date_evidence,"action_required":action,
+        "message_type":kind,"task_title":task_title,"task_summary":action_sentence,
+        "task_confidence":confidence}
 
 def classify(db,record,text):
     info=suggest(text)
-    db.execute("""INSERT INTO classifications(message,primary_category,subcategory,priority,urgency,deadline,evidence,action_required,confidence)
-        VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(message) DO UPDATE SET primary_category=excluded.primary_category,subcategory=excluded.subcategory,priority=excluded.priority,urgency=excluded.urgency,deadline=excluded.deadline,evidence=excluded.evidence,action_required=excluded.action_required,confidence=excluded.confidence WHERE classifications.corrected=0""",
-        (record,info["primary_category"],info["category"],info["priority"],info["urgency"],info["date_suggestion"],info["basis"],int(info["action_required"]),info["confidence"]))
+    db.execute("""INSERT INTO classifications(message,primary_category,subcategory,priority,urgency,deadline,evidence,action_required,confidence,message_type,task_title,task_summary,task_confidence)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(message) DO UPDATE SET primary_category=excluded.primary_category,subcategory=excluded.subcategory,priority=excluded.priority,urgency=excluded.urgency,deadline=excluded.deadline,evidence=excluded.evidence,action_required=excluded.action_required,confidence=excluded.confidence,message_type=excluded.message_type,task_title=excluded.task_title,task_summary=excluded.task_summary,task_confidence=excluded.task_confidence WHERE classifications.corrected=0""",
+        (record,info["primary_category"],info["category"],info["priority"],info["urgency"],info["date_suggestion"],info["basis"],int(info["action_required"]),info["confidence"],info["message_type"],info["task_title"],info["task_summary"],info["task_confidence"]))
 
 @router.get("/messages/{record}/suggestion")
 def suggestion(record:str,user=Depends(principal)):
     with connection() as db:
         msg=existing(db,"messages",record,user)
         classification=db.execute("SELECT * FROM classifications WHERE message=?",(record,)).fetchone()
-    return dict(suggest(msg["title"]+" "+msg["body"]),classification=dict(classification) if classification else None)
+    saved=dict(classification) if classification else {}
+    info=suggest(msg["title"]+" "+msg["body"])
+    # Imported mail was classified from its complete text in memory; return that
+    # saved result rather than downgrading it to the shorter inbox preview.
+    if saved:
+        info.update(message_type=saved.get("message_type",info["message_type"]),task_title=saved.get("task_title",info["task_title"]),
+            task_summary=saved.get("task_summary",info["task_summary"]),task_confidence=saved.get("task_confidence",info["task_confidence"]),
+            action_required=bool(saved.get("action_required",info["action_required"])),date_suggestion=saved.get("deadline",info["date_suggestion"]),
+            basis=saved.get("evidence",info["basis"]),category=saved.get("subcategory",info["category"]))
+    return dict(info,classification=saved or None)
 
 def visible_sql():
     return """p.institution=:institution_id AND (p.owner=:id OR :role='admin' OR

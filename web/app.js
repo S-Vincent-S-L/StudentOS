@@ -121,19 +121,21 @@ async function flags(r,values){await api('messages/'+r.id,'PATCH',values);await 
 function message(r){
   const mailLink=safeLink(r.source==='Gmail'?'Open in Gmail':'Open original email',r.url);
   const nextStep=r.action_required||r.suggested_deadline;
-  const meta=[r.source,r.sender,r.category,r.unread?'Unread':'Read',r.action_required?'Possible task':'',r.suggested_deadline?'Possible deadline: '+dayDate(r.suggested_deadline):''].filter(Boolean).join(' · ');
+  const meta=[r.source,r.sender,r.suggested_category||r.category,r.unread?'Unread':'Read',r.message_type==='task'?'Task candidate':r.message_type==='newsletter'?'Newsletter':r.message_type==='event'?'Event information':'Information',r.task_confidence&&r.action_required?'Task match: '+r.task_confidence+' confidence':'',r.suggested_deadline?'Possible deadline: '+dayDate(r.suggested_deadline):''].filter(Boolean).join(' · ');
   const makeTask=(suggestion={})=>{
     const deadline=r.suggested_deadline||suggestion.date_suggestion||'';
     const due=deadline?new Date(deadline+'T23:59:00').toISOString():'';
-    edit('tasks',{title:r.title,notes:r.body.slice(0,16000),category:r.suggested_category||suggestion.category||r.category||'Personal',due},{source_id:r.id});
+    edit('tasks',{title:suggestion.task_title||r.suggested_task_title||r.title,notes:(suggestion.task_summary||r.suggested_task_summary||r.body).slice(0,16000),category:r.suggested_category||suggestion.category||r.category||'Personal',due},{source_id:r.id});
   };
-  return card(r.title,meta,r.body.slice(0,180),actionBar(mailLink,nextStep?btn('Create task',()=>makeTask()):null,btn('Open message',async()=>{
+  const cardBody=r.action_required&&r.suggested_task_title?'Suggested task: '+r.suggested_task_title:r.body.slice(0,180);
+  return card(r.title,meta,cardBody,actionBar(mailLink,nextStep?btn('Review task',()=>makeTask()):null,btn('Open message',async()=>{
     if(r.unread)await flags(r,{unread:false});
     const suggestion=await api('messages/'+r.id+'/suggestion');
     dialog(r.title,h('div',{},h('p',{class:'meta'},r.source+' · '+r.sender),h('p',{class:'bodytext'},r.body),suggestion.classification?h('p',{class:'meta'},[suggestion.classification.primary_category,suggestion.classification.priority+' priority',suggestion.classification.corrected?'Edited by you':suggestion.classification.confidence].join(' · ')):null,safeLink(r.source==='Gmail'?'Open in Gmail':'Open original email',r.url),
+      suggestion.message_type==='task'?h('section',{class:'suggestion'},h('strong',{},'Suggested task'),suggestion.task_title?h('p',{},suggestion.task_title):null,suggestion.task_summary&&suggestion.task_summary!==suggestion.task_title?h('p',{class:'muted'},suggestion.task_summary):null,h('p',{class:'meta'},'Match confidence: '+suggestion.task_confidence)):h('p',{class:'muted'},suggestion.message_type==='newsletter'?'This looks like a newsletter or digest.':'No clear action was found in this message.'),
       suggestion.date_suggestion?h('p',{},'Possible deadline: '+dayDate(suggestion.date_suggestion)+' · '+suggestion.basis):null,
-      suggestion.action_required?h('p',{class:'muted'},'This email may need a follow-up. Check it before adding a task.'):null,
-      actionBar(btn('Create task',()=>makeTask(suggestion)),
+      suggestion.action_required?h('p',{class:'muted'},'Check the original email before saving; this suggestion is based on its text.'):null,
+      actionBar(suggestion.action_required?btn('Review suggested task',()=>makeTask(suggestion)):null,
       btn('Ask AI',()=>dialog('Review with AI',h('div',{},h('p',{},'Send this message to the configured AI provider for a suggested category and summary?'),btn('Send for review',async()=>{
         const v=await api('messages/'+r.id+'/assist','POST');dialog('Classification suggestion',v.advice?h('div',{},h('h3',{},v.advice.category),h('p',{},v.advice.summary),h('blockquote',{},v.advice.evidence),btn('Apply category',async()=>{await flags(r,{category:v.advice.category});document.querySelector('dialog').close()})):empty(v.message));
       })))),btn('Change category',()=>dialog('Message category',form([['category','Category','text!']],r,'Save',async body=>{await flags(r,body);document.querySelector('dialog').close()}))))));
@@ -227,7 +229,7 @@ function paint(){
     main.append(stats());
     const tasks=data.tasks.filter(t=>t.status!=='completed'&&t.status!=='cancelled');
     const followups=data.messages.filter(m=>m.source==='Gmail'&&!m.archived&&(m.action_required||m.suggested_deadline)).slice(0,6);
-    main.append(h('div',{class:'grid'},panel('Tasks and deadlines',...list(tasks.slice(0,8),task,'No open tasks yet. Create a task from an email when you spot something to do.')),panel('Possible next steps from Gmail',h('p',{class:'muted'},'Suggestions come from the synced email preview. Open the email to confirm the full details.'),...list(followups,message,'No possible follow-ups found in the latest email previews.')),panel('Recent messages',...list(data.messages.filter(m=>!m.archived).slice(0,4),message,'Your inbox is empty.'))));return;
+    main.append(h('div',{class:'grid'},panel('Tasks and deadlines',...list(tasks.slice(0,8),task,'No open tasks yet. Create a task from a message when you spot something to do.')),panel('Possible next steps from Gmail',h('p',{class:'muted'},'StudentOS checks synced email text on this server and suggests actions. Open the original email to confirm details before creating a task.'),...list(followups,message,'No possible follow-ups found in the latest Gmail sync.')),panel('Recent messages',...list(data.messages.filter(m=>!m.archived).slice(0,4),message,'Your inbox is empty.'))));return;
   }
   if(page==='Inbox'){
     const selected=filters.inbox||'Active';
@@ -238,9 +240,12 @@ function paint(){
     category.value=filters.msgCategory||'All categories';category.onchange=()=>{filters.msgCategory=category.value;paint()};
     const order=h('select',{'aria-label':'Message order'},...['Recent first','Oldest first','Subject'].map(v=>h('option',{value:v},v)));
     order.value=filters.msgOrder||'Recent first';order.onchange=()=>{filters.msgOrder=order.value;paint()};
-    const selectedRows=rows.filter(m=>(select.value==='All sources'||m.source===select.value)&&(category.value==='All categories'||m.category===category.value));
+    const triage=h('select',{'aria-label':'Filter by message type'},...['All types','Task candidates','Information','Event information','Newsletters'].map(v=>h('option',{value:v},v)));
+    triage.value=filters.msgType||'All types';triage.onchange=()=>{filters.msgType=triage.value;paint()};
+    const typeMap={'Task candidates':'task','Information':'information','Event information':'event','Newsletters':'newsletter'};
+    const selectedRows=rows.filter(m=>(select.value==='All sources'||m.source===select.value)&&(category.value==='All categories'||m.category===category.value)&&(triage.value==='All types'||m.message_type===typeMap[triage.value]));
     selectedRows.sort((a,b)=>b.pinned-a.pinned||(order.value==='Subject'?a.title.localeCompare(b.title):(a.created-b.created)*(order.value==='Oldest first'?1:-1)));
-    main.append(h('div',{class:'tabs'},select,category,order),...list(selectedRows,message,'No messages in this view.'));return;
+    main.append(h('div',{class:'tabs'},select,category,triage,order),...list(selectedRows,message,'No messages in this view.'));return;
   }
   if(page==='Tasks'){
     main.append(tabRow(['List','Board','Calendar'],view,v=>view=v));

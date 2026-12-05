@@ -1,6 +1,7 @@
 """Delegated read-only mailbox adapters. Persist one provider page per checkpoint."""
 import base64
 from datetime import datetime, timezone
+from html.parser import HTMLParser
 import hashlib
 import json
 import os
@@ -115,6 +116,42 @@ def get(url,token,params=None):
     r.raise_for_status()
     return r.json()
 
+class _MailText(HTMLParser):
+    def __init__(self):
+        super().__init__();self.parts=[];self.ignored=0
+    def handle_starttag(self,tag,attrs):
+        if tag.lower() in ("script","style","head"):
+            self.ignored+=1
+    def handle_endtag(self,tag):
+        if tag.lower() in ("script","style","head") and self.ignored:
+            self.ignored-=1
+    def handle_data(self,value):
+        if not self.ignored and value.strip(): self.parts.append(value.strip())
+
+def _html_text(value):
+    parser=_MailText();parser.feed(value or "")
+    return " ".join(parser.parts)
+
+def _gmail_body(payload):
+    """Decode only inline text body parts; never fetch or persist attachments."""
+    plain=[];html=[]
+    def walk(part):
+        if part.get("filename"):
+            return
+        mime=part.get("mimeType","").lower()
+        data=(part.get("body") or {}).get("data")
+        if data and mime in ("text/plain","text/html"):
+            try:
+                raw=base64.urlsafe_b64decode(data+"="*((4-len(data)%4)%4)).decode("utf-8","replace")
+                (plain if mime=="text/plain" else html).append(raw)
+            except (ValueError,UnicodeError):
+                pass
+        for child in part.get("parts",[]):
+            walk(child)
+    walk(payload or {})
+    text="\n".join(plain).strip() or _html_text("\n".join(html))
+    return " ".join(text.split())[:48000]
+
 def gmail_page(cursor,token,email):
     baseline=cursor.get("baseline")
     history=cursor.get("history")
@@ -132,7 +169,7 @@ def gmail_page(cursor,token,email):
     entries=[]
     for mid in ids:
         try:
-            msg=get(GMAIL+"/messages/"+quote(mid,safe=""),token,{"format":"metadata","metadataHeaders":["From","Subject"]})
+            msg=get(GMAIL+"/messages/"+quote(mid,safe=""),token,{"format":"full"})
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code==404:
                 continue
@@ -140,13 +177,16 @@ def gmail_page(cursor,token,email):
         if "INBOX" not in msg.get("labelIds",[]):
             continue
         headers={h["name"].lower():h["value"] for h in msg["payload"].get("headers",[])}
-        entries.append(dict(external_id=mid,title=headers.get("subject") or "(No subject)",body=msg.get("snippet",""),sender=headers.get("from",""),url="https://mail.google.com/mail/?authuser="+quote(email,safe="")+"#inbox/"+quote(msg["threadId"],safe=""),unread=int("UNREAD" in msg.get("labelIds",[])),created=int(msg["internalDate"])//1000))
+        title=headers.get("subject") or "(No subject)"
+        preview=msg.get("snippet","")
+        full=_gmail_body(msg.get("payload",{}))
+        entries.append(dict(external_id=mid,title=title,body=preview,classification_text=title+"\n"+full,sender=headers.get("from",""),url="https://mail.google.com/mail/?authuser="+quote(email,safe="")+"#inbox/"+quote(msg["threadId"],safe=""),unread=int("UNREAD" in msg.get("labelIds",[])),created=int(msg["internalDate"])//1000))
     if data.get("nextPageToken"):
         return entries,dict(history=history,baseline=baseline,page=data["nextPageToken"]),True
     return entries,{"history":data.get("historyId") if history else baseline},False
 
 def graph_page(cursor,token):
-    url=cursor.get("url",GRAPH+"/me/mailFolders/inbox/messages/delta?$select=id,subject,from,bodyPreview,webLink,isRead,receivedDateTime")
+    url=cursor.get("url",GRAPH+"/me/mailFolders/inbox/messages/delta?$select=id,subject,from,body,bodyPreview,webLink,isRead,receivedDateTime")
     if urlsplit(url).netloc!="graph.microsoft.com" or urlsplit(url).scheme!="https":
         raise ValueError("Invalid provider checkpoint.")
     data=get(url,token)
@@ -155,7 +195,10 @@ def graph_page(cursor,token):
         if "@removed" in m or "receivedDateTime" not in m:
             continue
         link=m.get("webLink","")
-        entries.append(dict(external_id=m["id"],title=m.get("subject") or "(No subject)",body=m.get("bodyPreview",""),sender=(m.get("from") or {}).get("emailAddress",{}).get("address",""),url=link if link.startswith("https://") else "",unread=int(not m.get("isRead",False)),created=int(datetime.fromisoformat(m["receivedDateTime"].replace("Z","+00:00")).timestamp())))
+        title=m.get("subject") or "(No subject)"
+        content=(m.get("body") or {}).get("content","")
+        content=_html_text(content) if (m.get("body") or {}).get("contentType","").lower()=="html" else content
+        entries.append(dict(external_id=m["id"],title=title,body=m.get("bodyPreview",""),classification_text=(title+"\n"+" ".join(content.split()))[:48000],sender=(m.get("from") or {}).get("emailAddress",{}).get("address",""),url=link if link.startswith("https://") else "",unread=int(not m.get("isRead",False)),created=int(datetime.fromisoformat(m["receivedDateTime"].replace("Z","+00:00")).timestamp())))
     return entries,{"url":data.get("@odata.nextLink") or data["@odata.deltaLink"]},"@odata.nextLink" in data
 
 def sync_one(owner=None,provider=None):
@@ -196,13 +239,14 @@ def sync_one(owner=None,provider=None):
             if not db.execute("SELECT 1 FROM accounts WHERE id=? AND lease=?",(a["id"],lease)).fetchone():
                 return True
             for entry in entries:
+                classification_text=entry.pop("classification_text",entry["title"]+" "+entry["body"])
                 old=db.execute("SELECT id FROM messages WHERE account_id=? AND external_id=?",(a["id"],entry["external_id"])).fetchone()
                 if old:
                     db.execute("UPDATE messages SET title=?,body=?,sender=?,url=? WHERE id=?",(entry["title"],entry["body"],entry["sender"],entry["url"],old[0]))
                 else:
                     ident=uid()
-                    insert(db,"messages",dict(id=ident,owner=a["owner"],source={"google":"Gmail","microsoft":"Outlook","teams":"Microsoft Teams"}[p],account_id=a["id"],category=suggest(entry["title"]+" "+entry["body"])["category"],**entry))
-                classify(db,old["id"] if old else ident,entry["title"]+" "+entry["body"])
+                    insert(db,"messages",dict(id=ident,owner=a["owner"],source={"google":"Gmail","microsoft":"Outlook","teams":"Microsoft Teams"}[p],account_id=a["id"],category=suggest(classification_text)["category"],**entry))
+                classify(db,old["id"] if old else ident,classification_text)
                 if not old:
                     audit(db,a["owner"],"message.imported",ident)
             db.execute("UPDATE accounts SET cursor=?,last_sync=?,error='',failures=0,next_run=?,lease_until=0,lease='' WHERE id=?",(json.dumps(new),a["last_sync"] if more else now(),now()+(0 if more else 300),a["id"]))
