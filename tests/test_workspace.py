@@ -25,6 +25,12 @@ class Records(WorkspaceTest):
         self.assertEqual(suggest("Deadline: 2026-12-18")["date_suggestion"],"2026-12-18")
         self.assertEqual(suggest("Assignment deadline: 18 December 2026")["date_suggestion"],"2026-12-18")
         self.assertEqual(suggest("Please submit the form by 18/12/2026")["date_suggestion"],"2026-12-18")
+        self.assertTrue(suggest("Assignment Submit by Friday")["action_required"])
+        self.assertTrue(suggest("Students must submit the assignment by 18 December 2026")["action_required"])
+        self.assertFalse(suggest("Internet access required to download games: data fees may apply.")["action_required"])
+        self.assertFalse(suggest("Last chance to save up to 60% on Adobe Firefly plans. Cyber Monday savings end December 6.")["action_required"])
+        self.assertFalse(suggest("Farmers and companies must register separately before they can use the GI logo.")["action_required"])
+        self.assertFalse(suggest("Please do not reply to this email.")["action_required"])
     def test_publishing(self):
         a=self.account("a@example.test")
         data={"title":"Midterm","body":"Room 3","kind":"announcement","department":"MBA"}

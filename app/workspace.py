@@ -236,14 +236,14 @@ def suggest(text):
             break
     month=r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?"
     date_token=r"(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}(?:st|nd|rd|th)?\s+"+month+r"\s+\d{4}|"+month+r"\s+\d{1,2}(?:st|nd|rd|th)?[,]?\s+\d{4})"
-    action_words=r"submit|register|complete|finish|reply|respond|confirm|upload|fill\s+(?:in|out)|pay|attend|prepare|book|schedule|send|bring|review|read|sign|select|choose|apply|return|present|meet|join|collect|download"
-    directive=r"(?:please|kindly|must|need to|required to|remember to|make sure to|action required:?|you are asked to|do not forget to|students? (?:must|are required to|are requested to)|you (?:must|are required to|need to))"
+    action_words=r"submit|register|complete|finish|reply|respond|confirm|upload|fill\s+(?:in|out)|pay|sign|apply|return|send|bring|schedule"
     # Exclude negative notices such as "please do not reply" before matching directives.
     non_action=re.compile(r"\b(?:please\s+)?(?:do\s+not|don't|never)\s+(?:reply|respond|send|click|pay|download|open)\b",re.I)
-    direct=re.compile(r"\b"+directive+r"\s+(?:\w+\s+){0,2}(?:"+action_words+r")\b",re.I)
-    # Newsletter CTAs and advice are not tasks unless they contain a clear, positive instruction or a concrete dated action.
-    newsletter=bool(re.search(r"unsubscribe|email preferences|weekly digest|newsletter",text,re.I))
-    request=bool(re.search(r"\b(?:please|kindly|must|required to|need to|action required|deadline|due date|no later than|by the end of|students? are requested to)\b",text,re.I))
+    # Promotional mail often contains imperatives ("save", "download", "register")
+    # that are not personal or academic work. Suppress those before looking for tasks.
+    newsletter=bool(re.search(r"unsubscribe|email preferences|weekly digest|newsletter|message from our sponsor|sponsored content",text,re.I))
+    promotion=bool(re.search(r"\b(?:save up to\s+\d+%|discount|promo code|shop now|buy now|cyber monday|black friday|limited[- ]time offer|special offer)\b",text,re.I))
+    request=bool(re.search(r"\b(?:please|kindly|you must|you need to|you are required to|students? must|students? are required to|action required|deadline|due date|no later than|by the end of|students? are requested to)\b",text,re.I))
     month_match=re.search(r"\b(?:due(?:\s+date)?|deadline|no\s+later\s+than|(?:submit|register|complete|apply|upload|return)\b[^.\n]{0,60}?\b(?:by|before))\b[^.\n]{0,50}?"+date_token,text,re.I)
     day=""
     if month_match:
@@ -252,14 +252,23 @@ def suggest(text):
             day=parse(month_match[1],dayfirst=True,fuzzy=False).date().isoformat()
         except (ValueError,OverflowError):
             pass
-    positive_directive=any(direct.search(s) and not non_action.search(s) for s in re.split(r"(?<=[.!?])\s+|\s*[•▪]\s*",text))
-    dated_action=bool(day and re.search(r"\b(?:submit|register|complete|apply|upload|return|respond|confirm|pay|attend|present)\b",month_match[0],re.I)) if month_match else False
-    action=positive_directive or dated_action
-    if newsletter and not positive_directive and not dated_action:
-        action=False
+    sentences=re.split(r"(?<=[.!?])\s+|\s*[•▪]\s*",text)
+    direct_patterns=(
+        re.compile(r"\b(?:please|kindly)\s+(?:(?:you|students?)\s+)?(?:"+action_words+r")\b",re.I),
+        re.compile(r"\b(?:you|students?)\s+(?:must|need to|are required to|are requested to|have to)\s+(?:"+action_words+r")\b",re.I),
+        re.compile(r"\b(?:remember to|do not forget to|make sure to)\s+(?:"+action_words+r")\b",re.I),
+        re.compile(r"\baction required:?\s+(?:"+action_words+r")\b",re.I),
+    )
+    positive_directive=any(any(p.search(s) for p in direct_patterns) and not non_action.search(s) for s in sentences)
+    dated_action=bool(day and re.search(r"\b(?:submit|register|complete|apply|upload|return|respond|confirm|pay|sign|schedule)\b",month_match[0],re.I)) if month_match else False
+    academic_deadline=bool(day and category in ("Assignments","Examinations"))
+    academic_instruction=bool(category in ("Assignments","Examinations") and re.search(r"\b(?:submit|complete|upload|apply|return|respond|confirm)\b[^.!?]{0,60}\b(?:by|before)\b",text,re.I))
+    action=(positive_directive or dated_action or academic_deadline or academic_instruction) and not newsletter and not promotion
     urgent=bool(re.search(r"urgent|mandatory|final notice|action required|immediate action",text,re.I))
-    sentences=[s.strip(" -\t") for s in re.split(r"(?<=[.!?])\s+|\s*[•▪]\s*",text) if s.strip()]
-    action_sentence=next((s for s in sentences if direct.search(s) and not non_action.search(s) and not re.search(r"unsubscribe|email preferences",s,re.I)),"") if action else ""
+    sentences=[s.strip(" -\t") for s in sentences if s.strip()]
+    action_sentence=next((s for s in sentences if any(p.search(s) for p in direct_patterns) and not non_action.search(s) and not re.search(r"unsubscribe|email preferences",s,re.I)),"") if action else ""
+    if action and not action_sentence and month_match:
+        action_sentence=next((s for s in sentences if re.search(r"\b(?:submit|register|complete|apply|upload|return|respond|confirm|pay|sign|schedule)\b",s,re.I) and date_token and re.search(date_token,s,re.I)),"")
     if len(action_sentence)>420:
         action_sentence=action_sentence[:417].rsplit(" ",1)[0]+"…"
     # Keep the suggestion grounded in the sender's own words; never invent an action.
