@@ -14,7 +14,9 @@ def row_factory(cursor):
 class Postgres:
     def __init__(self,url):
         import psycopg
-        self.db=psycopg.connect(url,row_factory=row_factory)
+        # Supabase's transaction pooler does not support prepared statements.
+        # Disable Psycopg's automatic preparation so pooled sessions remain safe.
+        self.db=psycopg.connect(url,row_factory=row_factory,prepare_threshold=None)
     def execute(self,sql,params=()):
         if sql=="BEGIN IMMEDIATE":
             # Serialize multi-step claims and read/check/write transitions.
